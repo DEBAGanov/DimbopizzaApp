@@ -1,0 +1,641 @@
+# DimbopizzaApp - Правила разработки iOS приложения
+
+## 🎯 Общие принципы
+
+### Архитектура
+- Следовать MVVM + Clean Architecture
+- Разделение на слои: Presentation, Domain, Data
+- Использовать Dependency Injection
+- Применять принципы SOLID
+
+### Качество кода
+- Писать чистый, читаемый код
+- Следовать Swift API Design Guidelines
+- Использовать SwiftLint для контроля стиля
+- Покрытие тестами минимум 80%
+
+### Документация
+- Документировать публичные API
+- Обновлять docs/ при изменениях
+- Вести Diary.md для важных решений
+- Обновлять Tasktracker.md при выполнении задач
+
+---
+
+## 📁 Структура проекта
+
+### Слои приложения
+
+```
+DimbopizzaApp/
+├── App/                    # Точка входа, DI контейнер
+├── Core/                   # Базовые компоненты (Network, Storage, Utils)
+├── Domain/                 # Бизнес-логика (Entities, UseCases, Protocols)
+├── Data/                   # Реализация репозиториев, DTOs, Mappers
+├── Presentation/           # UI (Views, ViewModels, Coordinators)
+├── Resources/              # Assets, Fonts, Localizations
+└── Tests/                  # Unit и UI тесты
+```
+
+### Правила именования файлов
+
+**Views**: `*View.swift`
+```swift
+// ✅ Правильно
+ProductListView.swift
+CartView.swift
+ProductCardView.swift
+
+// ❌ Неправильно
+ProductList.swift
+Cart.swift
+```
+
+**ViewModels**: `*ViewModel.swift`
+```swift
+// ✅ Правильно
+ProductListViewModel.swift
+CartViewModel.swift
+
+// ❌ Неправильно
+ProductListVM.swift
+ProductsViewModel.swift (должно быть ProductListViewModel)
+```
+
+**Use Cases**: `*UseCase.swift`
+```swift
+// ✅ Правильно
+GetProductsUseCase.swift
+CreateOrderUseCase.swift
+
+// ❌ Неправильно
+GetProducts.swift
+ProductsUseCase.swift
+```
+
+**Repositories**: `*Repository.swift` или `*RepositoryProtocol.swift`
+```swift
+// ✅ Правильно
+ProductRepository.swift
+ProductRepositoryProtocol.swift
+
+// ❌ Неправильно
+ProductRepo.swift
+IProductRepository.swift
+```
+
+---
+
+## 🏗 Архитектурные правила
+
+### Presentation Layer
+
+**Views (SwiftUI)**:
+- Только UI логика
+- Не содержат бизнес-логику
+- Получают данные от ViewModel
+- Используют @StateObject, @ObservedObject, @EnvironmentObject
+
+```swift
+// ✅ Правильно
+struct ProductListView: View {
+    @StateObject private var viewModel: ProductListViewModel
+    
+    var body: some View {
+        List(viewModel.products) { product in
+            ProductCardView(product: product)
+        }
+        .task {
+            await viewModel.loadProducts()
+        }
+    }
+}
+
+// ❌ Неправильно - бизнес-логика во View
+struct ProductListView: View {
+    @State private var products: [Product] = []
+    
+    var body: some View {
+        List(products) { product in
+            ProductCardView(product: product)
+        }
+        .task {
+            // ❌ Прямой вызов API из View
+            products = try await networkService.getProducts()
+        }
+    }
+}
+```
+
+**ViewModels**:
+- Управляют состоянием UI
+- Вызывают Use Cases
+- Наследуют ObservableObject
+- Используют @Published для реактивности
+
+```swift
+// ✅ Правильно
+@MainActor
+final class ProductListViewModel: ObservableObject {
+    @Published private(set) var products: [Product] = []
+    @Published private(set) var isLoading = false
+    @Published private(set) var error: Error?
+    
+    private let getProductsUseCase: GetProductsUseCase
+    
+    init(getProductsUseCase: GetProductsUseCase) {
+        self.getProductsUseCase = getProductsUseCase
+    }
+    
+    func loadProducts() async {
+        isLoading = true
+        defer { isLoading = false }
+        
+        do {
+            products = try await getProductsUseCase.execute()
+        } catch {
+            self.error = error
+        }
+    }
+}
+
+// ❌ Неправильно - прямая зависимость от Repository
+final class ProductListViewModel: ObservableObject {
+    private let repository: ProductRepository // ❌ Должен быть UseCase
+    
+    func loadProducts() async {
+        products = try await repository.getProducts() // ❌ Бизнес-логика в ViewModel
+    }
+}
+```
+
+### Domain Layer
+
+**Entities**:
+- Чистые модели без зависимостей
+- Не содержат логику работы с данными
+- Могут содержать computed properties
+
+```swift
+// ✅ Правильно
+struct Product: Identifiable, Equatable {
+    let id: Int
+    let name: String
+    let price: Double
+    let categoryId: Int
+    
+    var formattedPrice: String {
+        String(format: "%.2f ₽", price)
+    }
+}
+
+// ❌ Неправильно - зависимость от Codable (это для DTO)
+struct Product: Codable {
+    let id: Int
+    let name: String
+}
+```
+
+**Use Cases**:
+- Содержат бизнес-логику
+- Один Use Case = одна операция
+- Зависят от Repository Protocols
+
+```swift
+// ✅ Правильно
+protocol GetProductsUseCase {
+    func execute() async throws -> [Product]
+}
+
+final class DefaultGetProductsUseCase: GetProductsUseCase {
+    private let repository: ProductRepositoryProtocol
+    
+    init(repository: ProductRepositoryProtocol) {
+        self.repository = repository
+    }
+    
+    func execute() async throws -> [Product] {
+        let products = try await repository.getProducts()
+        // Бизнес-логика (фильтрация, сортировка и т.д.)
+        return products.filter { $0.isAvailable }
+    }
+}
+
+// ❌ Неправильно - несколько операций в одном Use Case
+final class ProductsUseCase {
+    func getProducts() async throws -> [Product] { }
+    func getCategories() async throws -> [Category] { }
+    func createOrder() async throws -> Order { }
+}
+```
+
+**Repository Protocols**:
+- Определяют контракт для работы с данными
+- Не содержат реализацию
+
+```swift
+// ✅ Правильно
+protocol ProductRepositoryProtocol {
+    func getProducts() async throws -> [Product]
+    func getProduct(id: Int) async throws -> Product
+}
+
+// ❌ Неправильно - реализация в протоколе
+protocol ProductRepositoryProtocol {
+    func getProducts() async throws -> [Product]
+}
+
+extension ProductRepositoryProtocol {
+    func getProducts() async throws -> [Product] {
+        // ❌ Реализация должна быть в Data слое
+    }
+}
+```
+
+### Data Layer
+
+**Repositories**:
+- Реализуют Repository Protocols
+- Работают с Network и Storage
+- Используют Mappers для преобразования DTO → Entity
+
+```swift
+// ✅ Правильно
+final class ProductRepository: ProductRepositoryProtocol {
+    private let networkService: NetworkServiceProtocol
+    private let mapper: ProductMapper
+    
+    init(networkService: NetworkServiceProtocol, mapper: ProductMapper) {
+        self.networkService = networkService
+        self.mapper = mapper
+    }
+    
+    func getProducts() async throws -> [Product] {
+        let dtos: [ProductDTO] = try await networkService.request(.products)
+        return dtos.map(mapper.map)
+    }
+}
+
+// ❌ Неправильно - возвращает DTO вместо Entity
+final class ProductRepository: ProductRepositoryProtocol {
+    func getProducts() async throws -> [ProductDTO] { // ❌ Должен быть [Product]
+        return try await networkService.request(.products)
+    }
+}
+```
+
+**DTOs**:
+- Модели для API responses
+- Наследуют Codable
+- Используют snake_case через CodingKeys
+
+```swift
+// ✅ Правильно
+struct ProductDTO: Codable {
+    let id: Int
+    let name: String
+    let price: Double
+    let categoryId: Int
+    
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case price
+        case categoryId = "category_id"
+    }
+}
+
+// ❌ Неправильно - используется как Entity
+struct Product: Codable { // ❌ Entity не должны быть Codable
+    let id: Int
+    let name: String
+}
+```
+
+**Mappers**:
+- Преобразуют DTO → Entity
+- Обрабатывают опциональные поля
+- Могут содержать логику преобразования
+
+```swift
+// ✅ Правильно
+struct ProductMapper {
+    func map(_ dto: ProductDTO) -> Product {
+        Product(
+            id: dto.id,
+            name: dto.name,
+            price: dto.price,
+            categoryId: dto.categoryId,
+            imageUrl: URL(string: dto.imageUrl ?? ""),
+            isAvailable: dto.isAvailable
+        )
+    }
+}
+
+// ❌ Неправильно - маппинг в Repository
+final class ProductRepository {
+    func getProducts() async throws -> [Product] {
+        let dtos: [ProductDTO] = try await networkService.request(.products)
+        // ❌ Маппинг должен быть в Mapper
+        return dtos.map { dto in
+            Product(id: dto.id, name: dto.name, ...)
+        }
+    }
+}
+```
+
+---
+
+## 🎨 SwiftUI правила
+
+### Композиция компонентов
+```swift
+// ✅ Правильно - разделение на маленькие компоненты
+struct ProductCardView: View {
+    let product: Product
+    
+    var body: some View {
+        VStack(alignment: .leading) {
+            ProductImageView(url: product.imageUrl)
+            ProductInfoView(product: product)
+            AddToCartButton(product: product)
+        }
+    }
+}
+
+// ❌ Неправильно - монолитный View
+struct ProductCardView: View {
+    var body: some View {
+        VStack {
+            // 100+ строк кода
+        }
+    }
+}
+```
+
+### Модификаторы
+```swift
+// ✅ Правильно - порядок модификаторов имеет значение
+Text("Hello")
+    .font(.headline)
+    .foregroundColor(.primary)
+    .padding()
+    .background(Color.gray)
+    .cornerRadius(8)
+
+// ❌ Неправильно - padding после background
+Text("Hello")
+    .background(Color.gray)
+    .padding() // ❌ Padding будет вне background
+```
+
+### @State vs @StateObject vs @ObservedObject
+```swift
+// ✅ Правильно
+struct ProductListView: View {
+    @StateObject private var viewModel: ProductListViewModel // Владелец
+    @State private var searchText = "" // Локальное состояние
+    
+    var body: some View {
+        ProductDetailView(viewModel: viewModel) // Передача
+    }
+}
+
+struct ProductDetailView: View {
+    @ObservedObject var viewModel: ProductListViewModel // Не владелец
+}
+
+// ❌ Неправильно
+struct ProductListView: View {
+    @ObservedObject var viewModel: ProductListViewModel // ❌ Должен быть @StateObject
+}
+```
+
+---
+
+## 🧪 Тестирование
+
+### Unit тесты
+
+**Именование**:
+```swift
+// ✅ Правильно
+func testLoadProducts_Success_ReturnsProducts() async {
+    // Given
+    // When
+    // Then
+}
+
+// ❌ Неправильно
+func test1() { }
+func testProducts() { }
+```
+
+**Структура теста**:
+```swift
+// ✅ Правильно - Given-When-Then
+func testLoadProducts_Success() async {
+    // Given
+    let expectedProducts = [Product.mock()]
+    mockUseCase.result = .success(expectedProducts)
+    
+    // When
+    await sut.loadProducts()
+    
+    // Then
+    XCTAssertEqual(sut.products, expectedProducts)
+    XCTAssertFalse(sut.isLoading)
+    XCTAssertNil(sut.error)
+}
+
+// ❌ Неправильно - нет структуры
+func testLoadProducts() async {
+    await sut.loadProducts()
+    XCTAssertTrue(sut.products.count > 0)
+}
+```
+
+### Mock объекты
+```swift
+// ✅ Правильно
+final class MockGetProductsUseCase: GetProductsUseCase {
+    var result: Result<[Product], Error>!
+    var executeCallCount = 0
+    
+    func execute() async throws -> [Product] {
+        executeCallCount += 1
+        return try result.get()
+    }
+}
+
+// ❌ Неправильно - использование реальных зависимостей в тестах
+final class ProductListViewModelTests: XCTestCase {
+    func testLoadProducts() {
+        let realNetworkService = NetworkService() // ❌ Должен быть Mock
+        let viewModel = ProductListViewModel(networkService: realNetworkService)
+    }
+}
+```
+
+---
+
+## 🔧 Инструменты и библиотеки
+
+### Обязательные
+- **SwiftLint** - контроль стиля кода
+- **XCTest** - unit и UI тесты
+
+### Рекомендуемые
+- **Kingfisher** - загрузка и кэширование изображений
+- **Swinject** - Dependency Injection (опционально)
+
+### Запрещенные
+- **Alamofire** - использовать нативный URLSession
+- **RxSwift** - использовать Combine
+- **SnapKit** - использовать SwiftUI
+
+---
+
+## 📝 Документация
+
+### Комментарии к коду
+```swift
+// ✅ Правильно - документация для публичных API
+/// Загружает список продуктов из API
+/// - Returns: Массив продуктов
+/// - Throws: NetworkError при ошибке сети
+func getProducts() async throws -> [Product] {
+    // Реализация
+}
+
+// ❌ Неправильно - очевидные комментарии
+// Создаем переменную
+let products = [] // ❌ Бесполезный комментарий
+```
+
+### Обновление документации
+При каждом значительном изменении обновлять:
+- `docs/Project.md` - при изменении архитектуры
+- `docs/Tasktracker.md` - при выполнении задач
+- `docs/Diary.md` - при важных технических решениях
+- `docs/changelog.md` - при каждом коммите
+
+---
+
+## 🚫 Что НЕ делать
+
+### Антипаттерны
+
+❌ **Massive View Controller (Massive ViewModel)**
+```swift
+// ❌ Неправильно
+final class ProductListViewModel: ObservableObject {
+    // 500+ строк кода
+    func loadProducts() { }
+    func filterProducts() { }
+    func sortProducts() { }
+    func addToCart() { }
+    func createOrder() { }
+    // ... еще 20 методов
+}
+```
+
+❌ **God Object**
+```swift
+// ❌ Неправильно
+final class AppManager {
+    func getProducts() { }
+    func createOrder() { }
+    func authenticateUser() { }
+    func saveToCache() { }
+    // Один объект делает все
+}
+```
+
+❌ **Прямая зависимость от конкретных классов**
+```swift
+// ❌ Неправильно
+final class ProductListViewModel {
+    private let repository = ProductRepository() // ❌ Прямая зависимость
+}
+
+// ✅ Правильно
+final class ProductListViewModel {
+    private let repository: ProductRepositoryProtocol // ✅ Зависимость от протокола
+    
+    init(repository: ProductRepositoryProtocol) {
+        self.repository = repository
+    }
+}
+```
+
+❌ **Force unwrap без обоснования**
+```swift
+// ❌ Неправильно
+let url = URL(string: imageUrl)! // ❌ Может крашнуть
+
+// ✅ Правильно
+guard let url = URL(string: imageUrl) else {
+    return defaultImage
+}
+```
+
+---
+
+## ✅ Чеклист перед коммитом
+
+- [ ] Код соответствует Swift API Design Guidelines
+- [ ] Нет SwiftLint warnings
+- [ ] Все тесты проходят
+- [ ] Покрытие тестами новой функциональности
+- [ ] Обновлена документация (если нужно)
+- [ ] Нет force unwrap без обоснования
+- [ ] Нет TODO комментариев (или они задокументированы)
+- [ ] Код ревьюнут (self-review)
+
+---
+
+## 🔄 Git правила
+
+### Commit messages (Conventional Commits)
+```bash
+# ✅ Правильно
+feat: добавлен экран списка продуктов
+fix: исправлена ошибка загрузки изображений
+docs: обновлена архитектурная документация
+test: добавлены тесты для ProductViewModel
+refactor: рефакторинг NetworkService
+
+# ❌ Неправильно
+update
+fix bug
+changes
+```
+
+### Ветки
+```bash
+# ✅ Правильно
+feature/product-list
+bugfix/cart-calculation
+hotfix/crash-on-launch
+
+# ❌ Неправильно
+dev
+test
+fix
+```
+
+---
+
+## 📚 Полезные ссылки
+
+- [Swift API Design Guidelines](https://swift.org/documentation/api-design-guidelines/)
+- [SwiftUI Documentation](https://developer.apple.com/documentation/swiftui)
+- [Clean Architecture](https://blog.cleancoder.com/uncle-bob/2012/08/13/the-clean-architecture.html)
+- [SOLID Principles](https://en.wikipedia.org/wiki/SOLID)
+
+---
+
+*Правила созданы: 2025-11-15*  
+*Последнее обновление: 2025-11-15*  
+*Версия: 1.0.0*
